@@ -104,9 +104,9 @@ test('scope and totals: only the build counts; shadows and other chats never do'
 test('scope: another build\'s sessions and work from before the build began never count; time starts with the build', () => {
   const other = { ...BUILD, id: 'old', jobs: [job('k1', 'running')], orchestrators: ['cli-old'], createdAt: AT - 10 * 24 * 60 * MIN }
   const side = [
-    chat('local_orch', 'cli-orch', { createdAt: AT - 9 * 24 * 60 * MIN }), // a days-old chat that became the orchestrator
-    chat('local_side1', 'cli-side1', { isOther: false, parentCli: 'cli-orch' }), // named by job j2
-    chat('local_late', 'cli-late', { isOther: false, parentCli: 'cli-orch' }), // started by the orchestrator after the build began
+    chat('local_orch', 'cli-orch', { createdAt: AT - 9 * 24 * 60 * MIN, spans: [[AT - 50 * MIN, AT - 40 * MIN]] }), // a days-old chat that became the orchestrator
+    chat('local_side1', 'cli-side1', { isOther: false, parentCli: 'cli-orch', spans: [[AT - 45 * MIN, AT - 30 * MIN]] }), // named by job j2
+    chat('local_late', 'cli-late', { isOther: false, parentCli: 'cli-orch', spans: [[AT - 20 * MIN, AT - 15 * MIN]] }), // started by the orchestrator after the build began
     chat('local_early', 'cli-early', { isOther: false, parentCli: 'cli-orch', createdAt: AT - 90 * MIN }), // before it began, no job names it
     chat('local_oldkid', 'cli-oldkid', { isOther: false, parentCli: 'cli-old', createdAt: AT - 9 * 24 * 60 * MIN }), // the other build's child
   ]
@@ -119,7 +119,9 @@ test('scope: another build\'s sessions and work from before the build began neve
   assert.equal(by.before.isOutside, true)
   const v = view(BUILD, runs, AT)
   assert.equal(Math.round(v.totals.cost * 100) / 100, 12)
-  assert.equal(v.totals.time, 30 * MIN) // three chats at 10 min active each, not the orchestrator chat's nine days
+  // Worked 50→30 (two chats overlapping, counted once) and 20→15: 25 min. Not their sum (30), not the
+  // calendar span, and the clock stopped when the last one did, 15 min before now.
+  assert.equal(v.totals.time, 25 * MIN)
   // The other build, seen from its own side: only its child.
   assert.deepEqual(scope(other, side, []).filter(r => !r.isOutside).map(r => r.id), ['local_oldkid'])
 })

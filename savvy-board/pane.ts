@@ -123,6 +123,20 @@ const fmtTime = (ms: number): string => {
 // A side session's own time is its active time: the gaps it sat waiting don't count.
 const elapsed = (a: AgentRun, at: number): number => a.activeMs ?? (a.endedAt ?? Math.max(at, a.startedAt)) - a.startedAt
 
+const activeTime = (list: AgentRun[], at: number): number => {
+  const spans = list
+    .flatMap(a => (Array.isArray(a.spans) ? a.spans : [[a.startedAt, a.endedAt ?? Math.max(at, a.startedAt)] as [number, number]]))
+    .sort((x, y) => x[0] - y[0])
+  let sum = 0
+  let end = -Infinity
+  for (const [a, b] of spans) {
+    if (b <= end) continue
+    sum += b - Math.max(a, end)
+    end = b
+  }
+  return sum
+}
+
 // --- side sessions: the desktop app's sessions this one started (start_session).
 
 // A row of sessions.py: input, output, cache read, cache write 5m, cache write 1h (twice the input price).
@@ -161,6 +175,7 @@ const sideRuns = (list: SideSession[], f: Flow | null, leads: ReadonlySet<string
       link: s.link,
       name: s.name,
       activeMs: s.activeMs,
+      spans: s.spans,
       ...(s.isOther && !(s.cli && leads.has(s.cli)) ? { isOutside: true } : {}),
       // Marc: a chat this session didn't start says so.
       note: s.isOther ? (s.running ? tr().otherChat : tr().states[s.state] ?? tr().otherChat) : s.running ? undefined : tr().states[s.state],
@@ -181,8 +196,9 @@ const totals = (all: AgentRun[], at: number) => {
   const tokens = list.reduce((s, a) => s + a.tokens, 0)
   // Cache reads re-count the same context on every request: shown apart, not as new work.
   const cached = list.reduce((s, a) => s + (a.cachedTokens ?? 0), 0)
-  // Time worked, not the calendar span: each run's active time, summed (a build over a week isn't 170 hours).
-  const time = list.reduce((s, a) => s + elapsed(a, at), 0)
+  // Time the build was being worked on: the stretches when at least one of its runs was working, merged.
+  // It stops when they all stop; parallel runs count once; a run without spans counts start to end.
+  const time = activeTime(list, at)
   return { cost, tokens, cached, fresh: tokens - cached, time }
 }
 

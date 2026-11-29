@@ -46,6 +46,8 @@ export type AgentRun = {
   link?: string
   name?: string
   activeMs?: number
+  /** A side session's working stretches ([start, end] ms): the build's time is their union. */
+  spans?: [number, number][]
   /** A background shell task's command line, to tell when it has ended. */
   command?: string
   note?: string
@@ -70,6 +72,8 @@ export type SideSession = {
   createdAt: number
   lastAt: number
   activeMs: number
+  /** When it was working, as [start, end] ms: its main chat's and subagents' stretches, merged. */
+  spans?: [number, number][]
   context: number
   requests: number
   /** Per model: input, output, cache read, cache write 5m, cache write 1h. */

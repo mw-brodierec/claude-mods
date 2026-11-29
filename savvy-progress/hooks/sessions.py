@@ -21,7 +21,8 @@ import time
 
 APP = os.path.expanduser('~/Library/Application Support/Claude/claude-code-sessions')
 PROJECTS = os.path.expanduser('~/.claude/projects')
-CACHE = os.path.join(os.environ.get('TMPDIR', '/tmp'), 'savvy-progress-sessions.json')
+# v2: scans also hold their active spans.
+CACHE = os.path.join(os.environ.get('TMPDIR', '/tmp'), 'savvy-progress-sessions-v2.json')
 # ponytail: gaps over 5 min count as idle (waiting on Marc, scheduled check-ins); sum per turn if this misleads.
 IDLE_MS = 5 * 60 * 1000
 # ponytail: a fixed 20 min window for "recent" chats; make it a setting if it shows too much or too little.
@@ -67,7 +68,14 @@ def scan(path, since=0):
                       ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'))
     stamps.sort()
     active = sum(b - a for a, b in zip(stamps, stamps[1:]) if b - a < IDLE_MS)
-    return {'models': models, 'activeMs': active, 'context': context, 'requests': len(seen),
+    # The stretches it was working: a gap of IDLE_MS or more ends one.
+    spans = []
+    for t in stamps:
+        if spans and t - spans[-1][1] < IDLE_MS:
+            spans[-1][1] = t
+        else:
+            spans.append([t, t])
+    return {'models': models, 'activeMs': active, 'spans': [s for s in spans if s[1] > s[0]], 'context': context, 'requests': len(seen),
             'first': stamps[0] if stamps else 0, 'last': stamps[-1] if stamps else 0}
 
 
@@ -116,6 +124,13 @@ def main(parent_cli, extra=(), live=False, every=False, since=0):
             for model, row in s['models'].items():
                 models[model] = [a + b for a, b in zip(models.get(model, [0] * 5), row)]
         own = scans[0] if main_files else {'activeMs': 0, 'context': 0, 'first': 0, 'last': 0}
+        # When it was working, its subagents included (they work while the main chat sits in one long call).
+        spans = []
+        for a, b in sorted(x for s in scans for x in s.get('spans', [])):
+            if spans and a <= spans[-1][1]:
+                spans[-1][1] = max(spans[-1][1], b)
+            else:
+                spans.append([a, b])
         rows.append({
             'id': d.get('sessionId'),
             'cli': cli,
@@ -132,6 +147,7 @@ def main(parent_cli, extra=(), live=False, every=False, since=0):
             'createdAt': d.get('createdAt') or own['first'],
             'lastAt': own['last'],
             'activeMs': own['activeMs'],
+            'spans': spans,
             'context': own['context'],
             'requests': sum(s['requests'] for s in scans),
             'models': models,
