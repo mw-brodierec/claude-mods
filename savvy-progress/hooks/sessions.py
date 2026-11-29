@@ -1,6 +1,8 @@
 """Side sessions the desktop app started from one session: usage, active time, link.
 
-python3 sessions.py <parent cli session id> [--live | --all] [local_… ids]  ->  JSON list on stdout.
+python3 sessions.py <parent cli session id> [--live | --all] [--since <ms>] [local_… ids]  ->  JSON list on stdout.
+--since counts only what happened from that time on (a build's start), so a chat that was busy
+before the build began doesn't bring its earlier usage and time into the build's totals.
 --live adds every other chat on this machine that is working now or was active in the last
 LIVE_MS (Marc: the pane tracks the whole build, not the one session it sits in); --all ("Show
 all chats") widens that to the ALL_MAX newest chats of the last ALL_MS.
@@ -37,7 +39,7 @@ def ms(ts):
     return calendar.timegm(time.strptime(ts[:19], '%Y-%m-%dT%H:%M:%S')) * 1000
 
 
-def scan(path):
+def scan(path, since=0):
     """Usage per model as [input, output, cache read, cache write 5m, cache write 1h], plus timings."""
     seen, models, stamps, context = set(), {}, [], 0
     for line in open(path, encoding='utf-8', errors='replace'):
@@ -45,8 +47,11 @@ def scan(path):
             d = json.loads(line)
         except ValueError:
             continue
-        if d.get('timestamp'):
-            stamps.append(ms(d['timestamp']))
+        at = ms(d['timestamp']) if d.get('timestamp') else 0
+        if since and at < since:
+            continue
+        if at:
+            stamps.append(at)
         m = d.get('message') if d.get('type') == 'assistant' else None
         u = isinstance(m, dict) and m.get('usage')
         # One reply is written once per content block, each carrying the same usage.
@@ -66,7 +71,7 @@ def scan(path):
             'first': stamps[0] if stamps else 0, 'last': stamps[-1] if stamps else 0}
 
 
-def main(parent_cli, extra=(), live=False, every=False):
+def main(parent_cli, extra=(), live=False, every=False, since=0):
     try:
         cache = json.load(open(CACHE))
     except (OSError, ValueError):
@@ -101,9 +106,10 @@ def main(parent_cli, extra=(), live=False, every=False):
         for p in main_files + sub_files:
             mt = os.path.getmtime(p)
             newest = max(newest, mt)
-            hit = cache.get(p)
+            key = p + '@' + str(since) if since else p
+            hit = cache.get(key)
             if not hit or hit['mtime'] != mt:
-                hit = cache[p] = {'mtime': mt, 'scan': scan(p)}
+                hit = cache[key] = {'mtime': mt, 'scan': scan(p, since)}
             scans.append(hit['scan'])
         models = {}
         for s in scans:
@@ -162,5 +168,11 @@ if __name__ == '__main__':
     if len(sys.argv) > 2 and sys.argv[1] == '--prior':
         prior(sys.argv[2])
     else:
-        rest = [a for a in sys.argv[2:] if a not in ('--live', '--all')]
-        main(sys.argv[1] if len(sys.argv) > 1 else '', rest, '--live' in sys.argv[2:], '--all' in sys.argv[2:])
+        args = sys.argv[2:]
+        since = 0
+        if '--since' in args:
+            i = args.index('--since')
+            since = int(args[i + 1]) if i + 1 < len(args) and args[i + 1].isdigit() else 0
+            del args[i:i + 2]
+        rest = [a for a in args if a not in ('--live', '--all')]
+        main(sys.argv[1] if len(sys.argv) > 1 else '', rest, '--live' in args, '--all' in args, since)

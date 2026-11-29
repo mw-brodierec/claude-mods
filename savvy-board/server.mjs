@@ -10,7 +10,7 @@ import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { buildOptions, fleetRows, isBuild, mergeSessions, pickBuild, render, scope, sessionCalls, SVG_CSS, view, watchedScope } from './board.mjs'
+import { buildOptions, fleetRows, isBuild, mergeSessions, pickBuild, render, scope, sessionCalls, SVG_CSS, view } from './board.mjs'
 
 const PORT = Number(process.env.SAVVY_BOARD_PORT || 7447)
 const HOST = '127.0.0.1'
@@ -50,8 +50,9 @@ const freshFiles = (dir, at) => {
 }
 
 let builds = []
-let side = []
-let scanning = false
+// Each build's own scan (build id -> rows), so one build's sessions never land in another's totals.
+const sideBy = new Map()
+let scanP = null
 let lastScan = 0
 // When a scan last came back whole: the page turns yellow when this grows old.
 let lastScanOk = 0
@@ -67,27 +68,31 @@ const py = args =>
     }),
   )
 
-async function scanSessions() {
-  if (scanning) return
-  scanning = true
-  lastScan = Date.now()
-  try {
-    const lists = []
-    const watching = new Set([...clients].map(c => c.build).filter(Boolean))
-    for (const args of sessionCalls(watchedScope(builds, watching))) lists.push(await py(args))
-    // A failed call keeps the last read rather than blanking the board.
-    if (lists.every(Boolean)) {
-      side = mergeSessions(lists)
-      lastScanOk = Date.now()
+// One scan at a time; a caller during a scan gets that scan's promise.
+const scanSessions = () =>
+  (scanP ??= (async () => {
+    lastScan = Date.now()
+    // Only the builds a window shows: ~0.5s a call, so all of them made Refresh take 10s.
+    const shown = new Map([...clients].map(buildFor).filter(Boolean).map(b => [b.id, b]))
+    let isWhole = true
+    for (const b of shown.values()) {
+      const lists = []
+      for (const args of sessionCalls(b)) lists.push(await py(args))
+      // A failed call keeps the last read rather than blanking the board.
+      if (lists.every(Boolean)) sideBy.set(b.id, mergeSessions(lists))
+      else isWhole = false
     }
-  } finally {
-    scanning = false
-  }
-}
+    if (isWhole) lastScanOk = Date.now()
+  })().finally(() => {
+    scanP = null
+  }))
 
 const clients = new Set()
 
-const status = () => `event: status\ndata: ${JSON.stringify({ at: Date.now(), scanOkAt: lastScanOk, scanning })}\n\n`
+const status = () => `event: status\ndata: ${JSON.stringify({ at: Date.now(), scanOkAt: lastScanOk, scanning: Boolean(scanP) })}\n\n`
+const tellAll = () => {
+  for (const c of clients) c.res.write(status())
+}
 
 // The build a window shows: the one it picked, else the newest unfinished (Auto).
 const buildFor = c => builds.find(b => b.id === c.build) ?? pickBuild(builds)
@@ -110,7 +115,7 @@ function tick() {
   for (const c of clients) {
     const b = buildFor(c)
     const key = b?.id ?? ''
-    if (!views.has(key)) views.set(key, view(b, scope(b, side, fleet), at))
+    if (!views.has(key)) views.set(key, view(b, scope(b, sideBy.get(key) ?? [], fleet), at))
     const v = views.get(key)
     const msg = JSON.stringify({ html: render(v, c.width, { all: c.all, outsideAt: lastScan }), outside: v.outside.length, title: b ? b.name : 'Agents', builds: options, current: key, auto })
     if (msg === c.last) continue
@@ -141,9 +146,13 @@ const server = createServer((req, res) => {
     clients.add(c)
     req.on('close', () => clients.delete(c))
     res.write(status())
+    // A build no window showed yet has no scan: read it now rather than at the next 12s round.
+    const b = buildFor(c)
+    if (b && !sideBy.has(b.id)) void (scanP ? scanP.then(scanSessions) : scanSessions()).then(tick)
     return void tick()
   }
-  if (req.method === 'POST' && req.headers.origin === ORIGIN) {
+  // The board's own page: its Origin, or WebKit's same-origin mark when a POST carries no Origin.
+  if (req.method === 'POST' && (req.headers.origin === ORIGIN || (!req.headers.origin && req.headers['sec-fetch-site'] === 'same-origin'))) {
     const id = url.searchParams.get('id') ?? ''
     if (url.pathname === '/open' && /^local_[\w-]+$/.test(id)) {
       open(`claude://claude.ai/epitaxy/${id}`)
@@ -155,11 +164,17 @@ const server = createServer((req, res) => {
       open(memo)
       return void res.writeHead(204).end()
     }
+    // A fresh read, never the one already under way (it may have started before what Marc wants seen).
+    // Windows hear at once that it started and again when it's done; the reply waits for it.
     if (url.pathname === '/refresh') {
-      lastScan = 0
-      void scanSessions().then(tick)
-      for (const c of clients) c.last = ''
-      return void res.writeHead(204).end()
+      const fresh = scanP ? scanP.then(scanSessions) : scanSessions()
+      tellAll()
+      return void fresh.then(() => {
+        for (const c of clients) c.last = ''
+        tick()
+        tellAll()
+        res.writeHead(204).end()
+      })
     }
   }
   res.writeHead(404).end()
@@ -177,9 +192,7 @@ server.listen(PORT, HOST, () => {
   } catch {
     // No ~/.claude/savvy-progress yet: the band keeps opening its pane.
   }
-  setInterval(() => {
-    for (const c of clients) c.res.write(status())
-  }, HEARTBEAT_MS)
+  setInterval(tellAll, HEARTBEAT_MS)
   tick() // finds the build first, so the first scan names its sessions
   void scanSessions().then(tick)
   setInterval(tick, TICK_MS)

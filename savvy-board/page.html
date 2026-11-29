@@ -19,7 +19,12 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .controls{display:flex;flex-wrap:nowrap;gap:6px;align-items:center;margin-bottom:10px;white-space:nowrap;overflow:hidden}
 .controls button{font-size:12px;color:var(--dim);background:var(--btn);border-radius:7px;padding:3px 8px}
 .controls button:hover{color:var(--fg)}
-.controls .state{margin-left:auto;display:flex;align-items:center;gap:5px;font-size:11px;color:var(--dim)}
+/* The status light and Refresh are one control: the light, when the sessions were last read, ↻. */
+.controls .state{margin-left:auto;display:flex;align-items:center;gap:5px;font-size:11px}
+.state .ago{color:var(--faint);font-variant-numeric:tabular-nums}
+.state .spin{display:inline-block;font-size:12px}
+.state.busy .spin{animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.state.busy .spin{animation:none}}
 /* The status light: green live, yellow reconnecting or sessions not answering, red offline. */
 .dot{width:8px;height:8px;border-radius:50%;background:var(--c,#8a8a86);box-shadow:0 0 6px var(--c,transparent)}
 .state.ok{--c:#3B9C5F}.state.warn{--c:#D08A1E}.state.bad{--c:#D0453F}
@@ -81,8 +86,7 @@ body:not(.all) .outside{display:none}
   <button id="swap" title="Agents first or jobs first">⇅ Swap</button>
   <button id="compact" title="Collapse to the header and the team">⊟ Collapse</button>
   <button id="all" title="List other chats too (never in the totals)">◎ All</button>
-  <button id="refresh" title="Read the sessions again now">↻ Refresh</button>
-  <span class="state warn" id="state" role="status"><span class="dot"></span><span id="state-text">Connecting</span></span>
+  <button class="state warn" id="state" aria-live="polite"><span class="dot"></span><span id="state-text">Connecting</span><span class="ago" id="ago"></span><span class="spin" aria-hidden="true">↻</span></button>
 </div>
 <div class="watch"><label for="build">Watching</label><select id="build" title="Which build this window shows"></select></div>
 <main id="board"></main>
@@ -155,7 +159,9 @@ picker.onchange = () => {
 const board = document.getElementById('board')
 const state = document.getElementById('state')
 const stateText = document.getElementById('state-text')
+const agoText = document.getElementById('ago')
 let es = null
+let refreshing = false
 let width = 0
 // Status: when the server was last heard (pushes and its 5s heartbeat), when its last session scan
 // came back whole, and since when the connection has been down.
@@ -168,11 +174,13 @@ function light() {
       : now - heardAt > 15000 ? ['bad', 'No signal', 'Connected, but nothing heard for ' + Math.round((now - heardAt) / 1000) + 's.']
       : !scanOkAt ? ['warn', 'Starting', 'Reading the sessions for the first time.']
       : now - scanOkAt > 45000 ? ['warn', 'Sessions stale', 'sessions.py has not answered for ' + Math.round((now - scanOkAt) / 1000) + 's; jobs and agents files still update.']
-      : ['ok', 'Live', 'Updating every second; sessions read ' + Math.round((now - scanOkAt) / 1000) + 's ago.']
-  state.className = 'state ' + cls
-  stateText.textContent = text
-  state.title = tip
+      : ['ok', 'Live', 'Updating every second.']
+  state.className = 'state ' + cls + (refreshing ? ' busy' : '')
+  stateText.textContent = refreshing ? 'Refreshing' : text
+  agoText.textContent = refreshing || !scanOkAt ? '' : '· ' + ago(now - scanOkAt)
+  state.title = tip + (scanOkAt ? ' Last refreshed ' + new Date(scanOkAt).toLocaleTimeString() + '.' : '') + ' Click to refresh now.'
 }
+const ago = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? s + 's ago' : s < 3600 ? Math.floor(s / 60) + 'm ago' : Math.floor(s / 3600) + 'h ago' }
 setInterval(light, 1000)
 function connect() {
   es?.close()
@@ -198,7 +206,16 @@ function connect() {
     else morph(board.firstElementChild, t.firstElementChild)
   }
 }
-document.getElementById('refresh').onclick = () => { if (!es || es.readyState === 2) connect(); post('/refresh') }
+// Spins until the server has read every session again (its reply waits for that); at least a beat, so a click always shows.
+state.onclick = async () => {
+  if (refreshing) return
+  if (!es || es.readyState === 2) connect()
+  refreshing = true
+  light()
+  await Promise.all([post('/refresh'), new Promise(r => setTimeout(r, 600))])
+  refreshing = false
+  light()
+}
 let resizing = 0
 addEventListener('resize', () => {
   clearTimeout(resizing)

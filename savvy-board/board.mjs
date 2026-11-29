@@ -48,12 +48,6 @@ export const buildOptions = builds =>
     .sort((a, z) => Number(a.isFinished) - Number(z.isFinished) || z.updatedAt - a.updatedAt)
     .map(b => ({ id: b.id, name: b.name, shipped: b.jobs.filter(j => j.status === 'shipped').length, total: b.jobs.length, updatedAt: b.updatedAt, isFinished: Boolean(b.isFinished) }))
 
-// What one sessions.py scan covers: every unfinished build and any finished one a window is watching.
-export const watchedScope = (builds, watching) => {
-  const list = builds.filter(b => isBuild(b) && (!b.isFinished || watching.has(b.id)))
-  return { jobs: list.flatMap(b => b.jobs), orchestrators: [...new Set(list.flatMap(b => b.orchestrators ?? []))] }
-}
-
 // Every session's saved agent rows ({ name: '<cli id>.json', data: { savedAt, runs } }), with the
 // stale-running rule: a running row whose file stopped its 15s heartbeat shows finished at its last save.
 export const fleetRows = (files, at) => {
@@ -73,9 +67,11 @@ export const fleetRows = (files, at) => {
 
 // How to call sessions.py: once with no parent (every live chat, the orchestrators' own among them)
 // and once per orchestrator (its side sessions even when they went quiet), naming the jobs' sessions.
+// Usage counts from the build's start: an orchestrator chat's earlier work isn't the build's.
 export const sessionCalls = build => {
   const extra = [...new Set((build?.jobs ?? []).flatMap(j => j.sessions).filter(x => /^local_[\w-]+$/.test(x)))]
-  return ['', ...(build?.orchestrators ?? [])].map(parent => [parent, '--live', ...extra])
+  const since = Number.isFinite(build?.createdAt) ? ['--since', String(Math.floor(build.createdAt))] : []
+  return ['', ...(build?.orchestrators ?? [])].map(parent => [parent, '--live', ...since, ...extra])
 }
 
 // One list from those calls: a row any call saw as a side session is one.
@@ -89,21 +85,33 @@ export const mergeSessions = lists => {
 }
 
 // Every run, the build's marked apart from the rest (the mod's everyRun, with no session of its own).
+// A side session is the build's when a job names it, or when one of the build's orchestrators started
+// it after the build began. sessions.py's own isOther only says "no parent was asked about", and a
+// scan can hold other builds' children, so it is decided again here, for this build alone.
 // The build's leads: its orchestrators and the chats that started its side sessions. A chat or a saved
-// agent row from anyone else is outside: listed under "All chats", never in the totals. A saved row
-// whose session also shows as a chat row is a shadow: that row's cost already has it.
+// agent row from anyone else, or from before the build began, is outside: listed under "All chats",
+// never in the totals. A saved row whose session also shows as a chat row is a shadow: that row's
+// cost already has it. Times start at the build's start, so an old orchestrator chat can't stretch them.
 export const scope = (build, side, fleet) => {
-  const ownSide = side.filter(s => !s.isOther)
-  const leads = new Set([...(build?.orchestrators ?? []), ...ownSide.flatMap(s => [s.parentCli ?? '', s.cli ?? '']).filter(Boolean)])
-  const own = sideRuns(side, null, leads)
+  const since = build?.createdAt ?? 0
+  const orch = new Set(build?.orchestrators ?? [])
+  const named = new Set((build?.jobs ?? []).flatMap(j => j.sessions ?? []))
+  const isOwn = s => named.has(s.id) || Boolean(s.name && named.has(s.name)) || (orch.has(s.parentCli) && s.createdAt >= since)
+  const mine = side.map(s => ({ ...s, isOther: !isOwn(s) }))
+  const leads = new Set([...orch, ...mine.filter(s => !s.isOther).flatMap(s => [s.parentCli ?? '', s.cli ?? '']).filter(Boolean)])
+  const clamp = a => {
+    const startedAt = Math.max(a.startedAt, since)
+    return { ...a, startedAt, ...(a.endedAt !== undefined ? { endedAt: Math.max(a.endedAt, startedAt) } : {}) }
+  }
+  const own = sideRuns(mine, null, leads).map(clamp)
   const seen = new Set(own.map(a => a.id))
-  const counted = new Set(side.map(s => s.cli).filter(Boolean))
+  const counted = new Set(mine.map(s => s.cli).filter(Boolean))
   const others = fleet
     .filter(a => !seen.has(a.id))
     .map(a => ({
       ...a,
       ...(a.fromSession && counted.has(a.fromSession) ? { isShadow: true } : {}),
-      ...(a.fromSession && leads.has(a.fromSession) ? {} : { isOutside: true }),
+      ...(a.fromSession && leads.has(a.fromSession) && a.startedAt >= since ? {} : { isOutside: true }),
     }))
   return [...own, ...others]
 }

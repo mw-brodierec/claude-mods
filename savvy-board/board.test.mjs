@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { FLEET_STALE_MS, buildOptions, fleetRows, mergeSessions, nowNext, pickBuild, render, scope, sessionCalls, view, watchedScope } from './board.mjs'
+import { FLEET_STALE_MS, buildOptions, fleetRows, mergeSessions, nowNext, pickBuild, render, scope, sessionCalls, view } from './board.mjs'
 
 const AT = 1_800_000_000_000
 const MIN = 60_000
@@ -40,14 +40,12 @@ test('pickBuild: the newest unfinished build with jobs, however long it has wait
   assert.equal(pickBuild([done, empty]), null)
 })
 
-test('buildOptions and watchedScope: the picker lists unfinished builds first; scans cover what is watched', () => {
+test('buildOptions: the picker lists unfinished builds first, newest first', () => {
   const done = { ...BUILD, id: 'done', name: 'Done build', isFinished: true, updatedAt: AT, orchestrators: ['cli-done'] }
   const older = { ...BUILD, id: 'older', name: 'Older build', updatedAt: AT - 99 * MIN, orchestrators: ['cli-orch', 'cli-two'] }
   const opts = buildOptions([done, older, BUILD, { junk: true }])
   assert.deepEqual(opts.map(o => o.id), ['garden', 'older', 'done'])
   assert.deepEqual(opts[0], { id: 'garden', name: 'Garden build', shipped: 1, total: 4, updatedAt: AT - MIN, isFinished: false })
-  assert.deepEqual(watchedScope([done, older, BUILD], new Set()).orchestrators, ['cli-orch', 'cli-two'])
-  assert.deepEqual(watchedScope([done, older, BUILD], new Set(['done'])).orchestrators, ['cli-done', 'cli-orch', 'cli-two'])
 })
 
 test('fleetRows: a running row whose file stopped saving shows finished at its last save', () => {
@@ -65,7 +63,9 @@ test('fleetRows: a running row whose file stopped saving shows finished at its l
 })
 
 test('sessionCalls and mergeSessions: one call with no parent, one per orchestrator, jobs\' sessions named', () => {
-  assert.deepEqual(sessionCalls(BUILD), [['', '--live', 'local_side1'], ['cli-orch', '--live', 'local_side1']])
+  const since = String(AT - 60 * MIN)
+  assert.deepEqual(sessionCalls(BUILD), [['', '--live', '--since', since, 'local_side1'], ['cli-orch', '--live', '--since', since, 'local_side1']])
+  assert.deepEqual(sessionCalls({ ...BUILD, createdAt: undefined })[0], ['', '--live', 'local_side1'])
   const merged = mergeSessions([[chat('local_x', 'cli-x')], [chat('local_x', 'cli-x', { isOther: false }), chat('local_y', 'cli-y')]])
   assert.deepEqual(merged.map(s => [s.id, s.isOther]), [['local_x', false], ['local_y', true]])
 })
@@ -99,6 +99,29 @@ test('scope and totals: only the build counts; shadows and other chats never do'
   assert.equal(Math.round(v.totals.cost * 100) / 100, 9)
   assert.deepEqual(v.running.map(a => a.id), ['local_side1'])
   assert.deepEqual(v.outside.map(a => a.id).sort(), ['local_stranger', 'stranger-sub'])
+})
+
+test('scope: another build\'s sessions and work from before the build began never count; time starts with the build', () => {
+  const other = { ...BUILD, id: 'old', jobs: [job('k1', 'running')], orchestrators: ['cli-old'], createdAt: AT - 10 * 24 * 60 * MIN }
+  const side = [
+    chat('local_orch', 'cli-orch', { createdAt: AT - 9 * 24 * 60 * MIN }), // a days-old chat that became the orchestrator
+    chat('local_side1', 'cli-side1', { isOther: false, parentCli: 'cli-orch' }), // named by job j2
+    chat('local_late', 'cli-late', { isOther: false, parentCli: 'cli-orch' }), // started by the orchestrator after the build began
+    chat('local_early', 'cli-early', { isOther: false, parentCli: 'cli-orch', createdAt: AT - 90 * MIN }), // before it began, no job names it
+    chat('local_oldkid', 'cli-oldkid', { isOther: false, parentCli: 'cli-old', createdAt: AT - 9 * 24 * 60 * MIN }), // the other build's child
+  ]
+  const fleet = fleetRows([{ name: 'cli-orch.json', data: { savedAt: AT, runs: [agent('before', { startedAt: AT - 2 * 60 * MIN, endedAt: AT - 90 * MIN })] } }], AT)
+  const runs = scope(BUILD, side, fleet)
+  const by = Object.fromEntries(runs.map(r => [r.id, r]))
+  assert.deepEqual(runs.filter(r => !r.isOutside).map(r => r.id).sort(), ['local_late', 'local_orch', 'local_side1'])
+  assert.equal(by.local_oldkid.isOutside, true)
+  assert.equal(by.local_early.isOutside, true)
+  assert.equal(by.before.isOutside, true)
+  const v = view(BUILD, runs, AT)
+  assert.equal(Math.round(v.totals.cost * 100) / 100, 12)
+  assert.equal(v.totals.time, 30 * MIN) // three chats at 10 min active each, not the orchestrator chat's nine days
+  // The other build, seen from its own side: only its child.
+  assert.deepEqual(scope(other, side, []).filter(r => !r.isOutside).map(r => r.id), ['local_oldkid'])
 })
 
 test('Now/Next come from the jobs; Next follows the build\'s own order when set', () => {

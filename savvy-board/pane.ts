@@ -181,9 +181,9 @@ const totals = (all: AgentRun[], at: number) => {
   const tokens = list.reduce((s, a) => s + a.tokens, 0)
   // Cache reads re-count the same context on every request: shown apart, not as new work.
   const cached = list.reduce((s, a) => s + (a.cachedTokens ?? 0), 0)
-  const start = Math.min(...list.map(a => a.startedAt))
-  const end = Math.max(...list.map(a => a.endedAt ?? Math.max(at, a.startedAt)))
-  return { cost, tokens, cached, fresh: tokens - cached, time: list.length ? end - start : 0 }
+  // Time worked, not the calendar span: each run's active time, summed (a build over a week isn't 170 hours).
+  const time = list.reduce((s, a) => s + elapsed(a, at), 0)
+  return { cost, tokens, cached, fresh: tokens - cached, time }
 }
 
 // --- desktop drawings: each row is one SVG, as the band above the prompt is.
