@@ -8,6 +8,7 @@ Claude Code mods the Brodie growth team runs. Install once, then restart Claude 
 /plugin install savvy-progress@marc-mods
 /plugin install savvy-flow@marc-mods
 /plugin install blast-radius@marc-mods
+/plugin install heads-up-demo@marc-mods
 ```
 
 Heads up is built into Claude Code, so there's nothing to install: run `/plugin`, find **you-should-know** in the built-in plugins, and enable it.
@@ -21,6 +22,7 @@ If you already installed the originals (`skins@hellosverre-mods`, `savvy-progres
 | **savvy-flow** | The `/savvy-flow:savvy-flow` orchestrator and its five worker tiers. Our copy keeps a build's job list current for the jobs view, and starts mega builds with a short build memo. Based on [johnnyvizz/claude-kit](https://github.com/johnnyvizz/claude-kit) (MIT). |
 | **blast-radius** | A safety net: before Claude runs `rm -rf`, `git reset --hard`, `git clean`, a force push or a migration, it shows what would be deleted or lost and waits for Proceed or Cancel. Unchanged from [anthropics/claude-code-playground](https://github.com/anthropics/claude-code-playground) (Apache-2.0). |
 | **Heads up** (built in) | Claude Code's own you-should-know plugin. |
+| **heads-up-demo** | Shows Heads up on cue, for demos. `/heads-up` puts a Heads up band above the prompt with a made-up sample note (**Next** cycles samples, **Got it** clears it), and `/heads-up <text>` shows your own words. The built-in only fires when Claude decides something is worth flagging. |
 
 ## Savvy Flow board (optional)
 

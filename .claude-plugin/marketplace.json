@@ -24,6 +24,11 @@
       "name": "blast-radius",
       "source": "./blast-radius",
       "description": "Anthropic's Claude Code DevRel example mod (Apache-2.0, unchanged): holds risky shell commands like rm -rf, git reset --hard and force push, shows what they'd change, with Proceed and Cancel."
+    },
+    {
+      "name": "heads-up-demo",
+      "source": "./heads-up-demo",
+      "description": "Type /heads-up and a Heads up band appears above the prompt with a sample Brodie note, or /heads-up <text> for your own. Next cycles samples, Got it clears it. For demoing the built-in Heads up on cue."
     }
   ]
 }
