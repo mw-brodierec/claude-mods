@@ -6,7 +6,7 @@ import type { Note } from '../types'
 // Made-up notes in the style of the built-in Heads up: nothing real goes on screen.
 const SAMPLES = [
   "Thursday's Scarborough game day has one ref booked for two courts. Book a second ref before 6 PM or Court 2 tips off late.",
-  'The WINTER27 code expires Sunday at midnight, but three live Meta ads still promise it in their copy.',
+  'The DEMO-HOOPS code expires Sunday at midnight, but three live Meta ads still promise it in their copy.',
   'Two Ottawa captains paid twice for the same team. Refund one before the bank batch runs at noon tomorrow.',
 ]
 
